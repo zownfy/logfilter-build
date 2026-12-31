@@ -1,5 +1,10 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,10 +18,32 @@ jobs:
         with:
           gradle-version: '8.14.3'
       - name: Build
-        run: gradle build --no-daemon --console=plain
-      - name: Filter self-test
-        run: java -cp build/classes/java/main logfilter.Filter
-      - uses: actions/upload-artifact@v4
-        with:
-          name: logfilter-jar
-          path: build/libs/*.jar
+        id: build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle build --no-daemon --console=plain 2>&1 | tee "$RUNNER_TEMP/build.log"
+          java -cp build/classes/java/main logfilter.Filter 2>&1 | tee -a "$RUNNER_TEMP/build.log"
+      - name: Release jar
+        if: steps.build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "jar-${{ github.run_number }}" build/libs/logfilter-1.0.0.jar --title "logfilter jar ${{ github.run_number }}" --notes "Built by CI"
+      - name: Save log
+        if: always()
+        run: |
+          mkdir "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/out/build.log"
+          echo "${{ steps.build.outcome }}" > "$RUNNER_TEMP/out/status.txt"
+          git config user.name ci
+          git config user.email ci@example.com
+          git checkout --orphan build-output
+          git rm -rf . -q
+          cp "$RUNNER_TEMP/out/"* .
+          git add -A
+          git commit -q -m "build log"
+          git push -f origin build-output
+      - name: Fail if build failed
+        if: steps.build.outcome == 'failure'
+        run: exit 1
